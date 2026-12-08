@@ -1,137 +1,97 @@
-# The London AI: A Human-Styled Chess Engine
+# Chess Chameleon
 
-This project is the backend server for a unique chess AI that is specifically trained to play the London System. Unlike traditional chess engines that only seek the objectively best move, this AI blends tactical analysis with a learned "human" style, creating a more nuanced and interesting opponent.
+A local chess opponent that plays the London as White and the Modern as Black.
+The board combines the 4M-per-color sequence model with depth-14 Stockfish.
+The fitted sampler uses log style probability and tactical loss, with terms
+for phase, color, and whether the best score is within two pawns of even.
+The shipped phase refit uses a soft 0.5% taper. For a move below the
+threshold, multiply its probability by its probability divided by 0.005,
+then renormalize the full legal-move distribution. On 5,011 held-out rapid
+decisions, the refit improved pre-taper log loss from 1.717 to 1.684 and
+reduced the mean centipawn-loss curve gap from 2.07 to 1.75 percentage points.
+Full-game strength remains unverified. The style model was trained on
+rated blitz and rapid games with the repertoire player rated 2200+. The board
+conditions it on rapid and 2500 ratings for both players.
 
-The application is built in Python and uses a Flask web server to provide an API that a separate frontend (like the provided React `index.html` file) can communicate with.
+## Run the local board
 
-## How It Works: The Three-Model System
+Use Python 3.11+ and the completed checkpoint at
+`.black-training/repertoire-history-2200/policy-4000000.pt`.
 
-The AI's decision-making process is a "negotiated" outcome between three distinct components:
-
-1. **The Personality Model (`ImitationResNet`):** A deep neural network trained on a dataset of 3.7 million high-rated games where the London System was played. This model learns to predict which moves are most *characteristic* of a human London System player.
-
-2. **The Humanity Model (`HumanityResNet`):** A second neural network that analyzes the complexity of a board position. It outputs a "humanity score," which is used to decide how much weight to give to stylistic moves versus purely tactical ones.
-
-3. **The Tactical Engine (Stockfish):** The powerful and world-class Stockfish engine is used to provide an objective, tactical evaluation of all legal moves, ensuring the AI doesn't make simple blunders.
-
-The final move is chosen by blending the outputs of the Personality Model and Stockfish, with the weights determined by the Humanity Score.
-
-## Setup and Installation
-
-Follow these steps to set up and run the server on your local machine.
-
-### 1. Prerequisites
-
-* Python 3.8+
-* A virtual environment tool (like `venv`) is highly recommended.
-
-### 2. Clone the Repository
-
-Clone this project to your local machine.
-
-```
-git clone <your-repository-url>
-cd <your-repository-directory>
-```
-
-### 3. Set Up the Environment
-
-Create and activate a Python virtual environment.
-
-```
-# Create the virtual environment
-python3 -m venv venv
-
-# Activate it (macOS/Linux)
-source venv/bin/activate
-
-# Activate it (Windows)
-.\\venv\\Scripts\\activate
-```
-
-### 4. Install Python Dependencies
-
-Install all the required Python libraries.
-
-```
-pip install torch numpy pandas python-chess Flask Flask-Cors
-```
-
-### 5. Download Stockfish
-
-The AI requires the Stockfish engine for its tactical calculations.
-
-1. Go to the official Stockfish download page: [**https://stockfishchess.org/download/**](https://stockfishchess.org/download/)
-2. Download the appropriate version for your operating system (e.g., macOS Apple Silicon, Windows x64, etc.).
-3. Unzip the downloaded file and place the Stockfish executable in a memorable location.
-
-### 6. Configure Paths in `server.py`
-
-Open the `server.py` file and update the following path to point to the location of your Stockfish executable:
-
-```
-# Make sure this path points to your actual Stockfish executable
-STOCKFISH_PATH = "/path/to/your/stockfish/executable"
-```
-
-The server assumes your pre-trained models (`chess_imitator_final.pth` and `humanity_model_resnet_v5.pth`) are located in a `/models` sub-directory.
-
-### 7. (Optional) Download Game Data for Training
-
-The pre-trained models are already included. However, if you wish to retrain the models, you will need a large dataset of chess games.
-
-1. Go to the Lichess Open Database: [**https://database.lichess.org/**](https://database.lichess.org/)
-2. Download a `.pgn` database of games. For this project, high-rated games (e.g., Lichess Rated 2200+) are recommended.
-3. Create a `data` folder in the project's root directory and place the downloaded `.pgn` files inside it.
-
-### 8. (Optional) Training the Models
-
-If you have downloaded a new dataset, you can train the models from scratch using the provided scripts. Ensure your `.pgn` files are in the `/data` directory.
-
-```
-# To train the stylistic personality model
-python train_stylistic_model.py
-
-# To train the humanity model
-python train_humanity_model.py
-```
-
-Trained model files (`.pth`) will be saved in the `/models` directory.
-
-## Running the Server
-
-Once all the dependencies are installed and the paths are configured, you can start the Flask server.
-
-1. Make sure your virtual environment is activated.
-2. Run the following command in your terminal:
-
-```
+```bash
+python -m pip install torch numpy python-chess Flask Flask-Cors
 python server.py
 ```
 
-The server will start, and you should see output indicating that it is running on `http://1227.0.0.1:5000`. You can now open the `index.html` frontend in your browser, and it will be able to communicate with your local AI engine.
+Open <http://127.0.0.1:8000/> and choose a color with **Play as**.
+Use **Flip board** below the board to rotate the view. Set `PORT` for a
+different local port.
 
-## API Endpoint
+### Save a practice game
 
-The server exposes a single API endpoint to get the engine's move.
+Play against Chess Chameleon as either color. The board saves a PGN
+automatically when the game ends. Use **Resign** to record a loss or **End as
+draw** to record a draw you declare yourself. **End as draw and flag poor play**
+adds a `Review` tag to the PGN for later fitting or evaluation. Wait for **Saved locally**
+before leaving the page. If the server is unavailable, use **Retry save**
+once it is back. **New Game** starts over without saving an unfinished game.
 
-* **URL:** `/api/get-move`
-* **Method:** `POST`
-* **Body (JSON):**
-  ```
-  {
-    "fen": "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2"
-  }
-  ```
+The PGNs are stored in the checkout at `.black-training/played-games/`, one
+file per game. They contain the full move sequence, result, termination,
+human side, engine configuration, and the number of undos. The saved
+sequence follows the moves on the board after any undos. Keep manually
+declared draws and games with undos identifiable in later analysis.
 
-* **Success Response (JSON):**
-  ```
-  {
-    "best_move": "g1f3",
-    "analysis": {
-      "humanity": 0.039,
-      "style_score": 0.452,
-      "tactic_score": 0.069
-    }
-  }
-  ```
+## Move API
+
+Send `POST /api/get-move` with `fen` and the complete UCI `moves` array from
+the standard starting position. A starting position can omit `moves`. The
+server verifies the replay against the FEN. The response includes the sampled
+UCI move, its final sampling probability and rank, and up to three eligible alternatives.
+The board shows side-by-side Style Score and Tactic Score bars. Each bar
+shows how many percentage points that input adds to or subtracts from an
+even chance among legal moves. The sampler averages the effect of adding
+each input first and second. A separate
+`POST /api/move-tactics` remains available for evaluating a specified move.
+
+## Combined self-play
+
+Run 100 games from each of the ten starts saved by the style-only baseline,
+with the same combined policy on both sides.
+
+```bash
+python self_play_combined.py --workers 8
+```
+
+The runner saves each finished game and a running count under
+`.black-training/repertoire-history-2200/self-play-phase-refit-taper0.5/`. Rerun the
+same command to resume. For a faster diagnostic, use `--depth 5` with a separate
+`--output` directory. Use `--starts` with a JSON file containing a `starts`
+map from labels to SAN move sequences to supply different starting positions.
+
+## Corpus and evaluation
+
+The [local dashboard](http://127.0.0.1:8001) displays saved experiment
+progress, finish estimates, and benchmark curves when reports are available
+under `.black-training/repertoire-experiment/`. Run
+`python rapid_dashboard.py` to serve it.
+
+The pinned [CHSM8 corpus](https://huggingface.co/datasets/LegumMagister/chsm8-pre-training)
+supplies the game histories. The 4M run retains blitz and rapid, with the
+repertoire player rated 2200+. The evaluator uses a separate, player-disjoint
+June 2026 rapid holdout at 2500+. The final legal-move comparison is in
+`.black-training/repertoire-history-2200/scale-4000000-legal-evaluation.json`.
+
+To resume acquisition or training in this checkout, install DuckDB and run
+the applicable command. Training reuses checkpoints already present.
+
+```bash
+python -m pip install duckdb
+python repertoire_corpus.py --target-per-side 4000000
+python train_repertoire_history.py --milestones 4000000 --balanced
+```
+
+Use `--expand-from 1000000` when backfilling an existing one-million-game acquisition.
+Historical source games and evaluation reports are retained under
+`.black-training/`. The board uses the 4M checkpoint for style, and earlier weight
+files have been retired.

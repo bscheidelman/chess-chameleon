@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Guided Chess Engine</title>
+    <title>Chess Chameleon</title>
     <!-- Google Fonts for typography -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,6 +13,8 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         /* A clean, minimalist light theme */
+        html { scrollbar-gutter: stable; }
+
         body {
             font-family: 'Inter', sans-serif;
             background-color: #f5f5f5;
@@ -79,18 +81,15 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
     
     <!-- Babel must be loaded after the other libraries so they are available for the transpiled script -->
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone@7.29.1/babel.min.js"></script>
 
     <script type="text/babel">
-        const { useState, useEffect, useMemo } = React;
+        const { useState, useEffect } = React;
 
-        // --- Constants ---
         const PIECE_MAP = {
             'p': '♟︎', 'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚',
             'P': '♙', 'R': '♖', 'N': '♘', 'B': '♗', 'Q': '♕', 'K': '♔',
         };
-
-        // --- React Components ---
 
         function Piece({ piece }) {
             const pieceColor = piece.color === 'w' ? 'text-white' : 'text-black';
@@ -123,143 +122,149 @@
             );
         }
 
-        function Chessboard({ game, onSquareClick, fromSquare, possibleMoves, lastEngineMove }) {
-             const boardRepresentation = useMemo(() => {
-                const squares = [];
-                for (let i = 0; i < 8; i++) {
-                    for (let j = 0; j < 8; j++) {
-                        const position = String.fromCharCode(97 + j) + (8 - i);
-                        const isLastMove = lastEngineMove && (position === lastEngineMove.from || position === lastEngineMove.to);
-                        
-                        squares.push(
-                            <Square
-                                key={position}
-                                piece={game.get(position)}
-                                isBlack={(i + j) % 2 !== 0}
-                                position={position}
-                                isSelected={fromSquare === position}
-                                isPossibleMove={possibleMoves.includes(position)}
-                                isLastMove={isLastMove}
-                                onClick={onSquareClick}
-                            />
-                        );
-                    }
-                }
-                return squares;
-            }, [game.fen(), fromSquare, possibleMoves, lastEngineMove]);
-            
+        function Chessboard({ game, onSquareClick, fromSquare, possibleMoves, lastEngineMove, bottomColor }) {
+            const files = bottomColor === 'w' ? 'abcdefgh' : 'hgfedcba';
+            const ranks = bottomColor === 'w' ? '87654321' : '12345678';
+            const squares = Array.from(ranks).flatMap((rank, row) =>
+                Array.from(files, (file, column) => {
+                    const position = file + rank;
+                    return (
+                        <Square
+                            key={position}
+                            piece={game.get(position)}
+                            isBlack={(row + column) % 2 !== 0}
+                            position={position}
+                            isSelected={fromSquare === position}
+                            isPossibleMove={possibleMoves.includes(position)}
+                            isLastMove={position === lastEngineMove?.from || position === lastEngineMove?.to}
+                            onClick={onSquareClick}
+                        />
+                    );
+                })
+            );
+
             return (
                 <div className="grid grid-cols-8 grid-rows-8 w-full aspect-square shadow-2xl rounded-md overflow-hidden border-4 border-gray-400">
-                    {boardRepresentation}
+                    {squares}
                 </div>
             );
         }
 
-        function StatBar({ label, value }) {
-            const percentage = Math.max(0, Math.min(100, value * 100));
+        function ScoreContributions({ analysis }) {
+            const scores = [
+                { label: 'Style Score', value: analysis.style_contribution, color: 'bg-teal-500' },
+                { label: 'Tactic Score', value: analysis.tactics.contribution, color: 'bg-indigo-500' },
+            ];
+            const magnitude = Math.max(...scores.map(score => Math.abs(score.value)));
+            const scale = Math.max(0.1, Math.ceil(magnitude * 10) / 10);
             return (
-                <div>
-                    <div className="flex justify-between items-center text-sm mb-1 text-slate-600">
-                        <span className="font-semibold">{label}</span>
-                        <span>{percentage.toFixed(1)}%</span>
-                    </div>
-                    <div className="w-full bg-slate-300 rounded-full h-2">
-                        <div
-                            className="bg-teal-500 h-2 rounded-full transition-all duration-500 ease-out"
-                            style={{ width: `${percentage}%` }}
-                        ></div>
-                    </div>
+                <div className="grid grid-cols-2 gap-3">
+                    {scores.map(({ label, value, color }) => {
+                        const width = 50 * Math.abs(value) / scale;
+                        const dominant = magnitude > 0 && Math.abs(value) === magnitude;
+                        return (
+                            <div key={label} className={`rounded-lg border p-2.5 ${dominant ? 'border-slate-400 bg-slate-100' : 'border-slate-200 bg-slate-50'}`}>
+                                <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs font-semibold text-slate-700">
+                                    <span>{label}</span>
+                                    <span className="tabular-nums">{value > 0 ? '+' : ''}{(100 * value).toFixed(1)} pp</span>
+                                </div>
+                                <div className="relative mt-2 h-2 rounded-full bg-slate-200" aria-hidden="true">
+                                    <div className={`absolute inset-y-0 rounded-full transition-all duration-300 ${color}`}
+                                        style={{ left: `${value < 0 ? 50 - width : 50}%`, width: `${width}%` }} />
+                                    <span className="absolute inset-y-0 left-1/2 w-px bg-slate-500" />
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
             );
         }
-        
-        // --- NEW: A modal component for the explanation ---
+
+        function MoveBreakdown({ analysis }) {
+            const { alternatives, rank, legal_move_count } = analysis;
+            return (
+                <section className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <p className="text-sm font-semibold">Rank {rank} of {legal_move_count}</p>
+                    {alternatives.length > 0 && (
+                        <>
+                            <h3 className="text-sm font-bold">Top alternatives</h3>
+                            <ul className="divide-y divide-slate-200">
+                                {alternatives.map(candidate => (
+                                    <li key={candidate.san} className="flex justify-between py-2 text-sm">
+                                        <span>{candidate.san}</span>
+                                        <span>{(candidate.probability * 100).toFixed(1)}%</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </>
+                    )}
+                </section>
+            );
+        }
+
         function ExplanationModal({ onClose }) {
-             return (
+            return (
                 <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
                     <div className="bg-white rounded-lg shadow-2xl p-6 md:p-8 max-w-lg w-full relative">
-                        <button onClick={onClose} className="absolute top-3 right-3 text-slate-400 hover:text-slate-800">
+                        <button onClick={onClose} aria-label="Close explanation" className="absolute top-3 right-3 text-slate-400 hover:text-slate-800">
                             <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                         </button>
-                        <h2 className="text-2xl font-bold mb-4">How The London AI Thinks</h2>
-                        <div className="text-sm text-slate-600 space-y-4">
-                            <p>This engine makes a "negotiated decision" by blending the outputs of two distinct models:</p>
-                            <div className="flex items-start space-x-4">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-teal-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                                <div>
-                                    <h3 className="font-bold text-slate-800">A Style Model</h3>
-                                    <p>A neural network trained on 3.7 million games from 2200+ rated players who exclusively used the London System. It learns to imitate human-like, stylistic moves.</p>
-                                </div>
-                            </div>
-                            <div className="flex items-start space-x-4">
-                                 <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-teal-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M12 6V3m0 18v-3" /></svg>
-                                <div>
-                                    <h3 className="font-bold text-slate-800">A Tactical Model</h3>
-                                    <p>The powerful Stockfish engine provides an objective, tactical analysis of the position's strength.</p>
-                                </div>
-                            </div>
-                             <div className="flex items-start space-x-4">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-teal-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l4-4 4 4m0 6l-4 4-4-4" /></svg>
-                                <div>
-                                    <h3 className="font-bold text-slate-800">The Humanity Score</h3>
-                                    <p>A third model analyzes the board's complexity to decide how much weight to give to human style versus raw tactical strength for the final move.</p>
-                                </div>
-                            </div>
-                        </div>
+                        <h2 className="text-2xl font-bold mb-4">How Chess Chameleon Chooses Moves</h2>
+                        <p className="text-sm text-slate-600">The 4M style model and depth-14 Stockfish both contribute to the move chance. The bars show how many percentage points each input adds to or takes away from an even chance among legal moves. A bar extends left when it lowers the chance and right when it raises it. The larger effect is highlighted.</p>
                     </div>
                 </div>
             );
         }
 
         function App() {
-            const [game, setGame] = useState(new Chess());
+            const [game, setGame] = useState(() => new Chess());
             const [status, setStatus] = useState('You are playing as Black. Click a piece to move.');
             const [fromSquare, setFromSquare] = useState(null);
-            const [possibleMoves, setPossibleMoves] = useState([]);
             const [analysis, setAnalysis] = useState(null);
             const [lastEngineMove, setLastEngineMove] = useState(null);
-            const [history, setHistory] = useState([new Chess().fen()]);
             const [isExplanationVisible, setExplanationVisible] = useState(false);
+            const [gameId, setGameId] = useState(() => crypto.randomUUID());
+            const [ending, setEnding] = useState(null);
+            const [undos, setUndos] = useState(0);
+            const [save, setSave] = useState(null);
+            const [saveAttempt, setSaveAttempt] = useState(0);
 
-            const playerColor = 'b';
+            const [playerColor, setPlayerColor] = useState('b');
+            const [boardFlipped, setBoardFlipped] = useState(false);
+            const bottomColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
+            const completed = ending || (game.game_over() ? 'board' : null);
+            const savePending = completed && !save?.filename;
             
-            useEffect(() => {
-                const makeEngineMove = async () => {
-                    if (game.game_over() || game.turn() !== 'w') return;
-                    setStatus("Engine is thinking...");
+            const possibleMoves = fromSquare
+                ? game.moves({ square: fromSquare, verbose: true }).map(move => move.to)
+                : [];
 
-                    if (game.history().length === 0) {
-                        setTimeout(() => {
-                           const gameCopy = new Chess(game.fen());
-                           gameCopy.move('d4');
-                           setGame(gameCopy);
-                           setHistory([...history, gameCopy.fen()]);
-                           updateStatus(gameCopy);
-                           setAnalysis(null);
-                           setLastEngineMove({ from: 'd2', to: 'd4' });
-                        }, 500);
-                        return;
-                    }
+            useEffect(() => {
+                if (completed || game.turn() === playerColor) return;
+                const controller = new AbortController();
+                const makeEngineMove = async () => {
+                    setStatus("Engine is thinking...");
                     
                     try {
-                        const response = await fetch('http://127.0.0.1:5000/api/get-move', {
+                        const response = await fetch('/api/get-move', {
                             method: 'POST',
+                            signal: controller.signal,
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ fen: game.fen() }),
+                            body: JSON.stringify({ fen: game.fen(), moves: uciHistory(game) }),
                         });
 
                         if (!response.ok) throw new Error('Network response was not ok');
 
                         const data = await response.json();
+                        if (controller.signal.aborted) return;
                         if (data.best_move) {
-                            const gameCopy = new Chess(game.fen());
+                            const gameCopy = copyGame(game);
                             const from = data.best_move.substring(0, 2);
                             const to = data.best_move.substring(2, 4);
-                            const moveResult = gameCopy.move({ from, to, promotion: 'q' });
+                            const moveResult = gameCopy.move({ from, to, promotion: data.best_move[4] });
 
                             if (moveResult) {
                                 setGame(gameCopy);
-                                setHistory([...history, gameCopy.fen()]);
                                 updateStatus(gameCopy);
                                 setAnalysis(data.analysis);
                                 setLastEngineMove({ from, to });
@@ -269,78 +274,125 @@
                             }
                         }
                     } catch (error) {
+                        if (controller.signal.aborted) return;
                         console.error("Error fetching engine move:", error);
                         setStatus("Error connecting to engine. Is the server running?");
                     }
                 };
                 makeEngineMove();
-            }, [game.fen()]);
+                return () => controller.abort();
+            }, [game, playerColor, completed]);
+
+            useEffect(() => {
+                if (!completed) return;
+                const controller = new AbortController();
+                setSave(null);
+                fetch('/api/completed-game', {
+                    method: 'POST',
+                    signal: controller.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id: gameId,
+                        player_color: playerColor,
+                        ending: completed,
+                        undos,
+                        moves: uciHistory(game),
+                    }),
+                }).then(async response => {
+                    const record = await response.json();
+                    if (!response.ok) throw new Error(record.error);
+                    if (!controller.signal.aborted) setSave(record);
+                }).catch(() => {
+                    if (!controller.signal.aborted) setSave({ failed: true });
+                });
+                return () => controller.abort();
+            }, [completed, game, gameId, playerColor, undos, saveAttempt]);
+
+            function uciHistory(currentGame) {
+                return currentGame.history({ verbose: true }).map(
+                    move => move.from + move.to + (move.promotion || '')
+                );
+            }
+
+            function copyGame(currentGame) {
+                const copy = new Chess();
+                for (const move of currentGame.history({ verbose: true })) copy.move(move);
+                return copy;
+            }
 
             function updateStatus(currentGame) {
                 let newStatus = '';
                 if (currentGame.game_over()) {
                     if (currentGame.in_checkmate()) newStatus = `Game Over: ${currentGame.turn() === 'w' ? 'Black' : 'White'} wins by checkmate.`;
-                    else if (currentGame.in_draw()) newStatus = 'Game Over: Draw.';
+                    else if (currentGame.in_draw() || currentGame.in_threefold_repetition()) newStatus = 'Game Over: Draw.';
                     else newStatus = 'Game Over.';
                 } else {
-                    newStatus = `It is ${currentGame.turn() === 'b' ? 'your' : "the engine's"} turn.`;
+                    newStatus = `It is ${currentGame.turn() === playerColor ? 'your' : "the engine's"} turn.`;
                     if (currentGame.in_check()) newStatus += ' You are in check.';
                 }
                 setStatus(newStatus);
             }
             
             const handleSquareClick = (square) => {
-                if (game.turn() !== playerColor || game.game_over()) return;
+                if (completed || game.turn() !== playerColor) return;
                 setLastEngineMove(null);
 
                 if (!fromSquare) {
-                    const piece = game.get(square);
-                    if (piece && piece.color === playerColor) {
-                        setFromSquare(square);
-                        const moves = game.moves({ square, verbose: true });
-                        setPossibleMoves(moves.map(m => m.to));
-                    }
-                } else {
-                    const gameCopy = new Chess(game.fen());
-                    const move = gameCopy.move({ from: fromSquare, to: square, promotion: 'q' });
-                    
-                    if (move) {
-                        setGame(gameCopy);
-                        setHistory([...history, gameCopy.fen()]);
-                        updateStatus(gameCopy);
-                        setAnalysis(null);
-                    }
-                    
-                    setFromSquare(null);
-                    setPossibleMoves([]);
+                    if (game.get(square)?.color === playerColor) setFromSquare(square);
+                    return;
                 }
+
+                const gameCopy = copyGame(game);
+                const move = gameCopy.move({ from: fromSquare, to: square, promotion: 'q' });
+                if (move) {
+                    setGame(gameCopy);
+                    updateStatus(gameCopy);
+                }
+                setFromSquare(null);
             };
 
-            const handleNewGame = () => {
+            const handleNewGame = (color = playerColor) => {
+                if (savePending) return;
                 const newGame = new Chess();
                 setGame(newGame);
-                setStatus('New game started. You are Black.');
+                setPlayerColor(color);
+                setStatus(color === 'w' ? 'Your turn.' : 'Engine is thinking...');
                 setFromSquare(null);
-                setPossibleMoves([]);
                 setAnalysis(null);
                 setLastEngineMove(null);
-                setHistory([newGame.fen()]);
+                setGameId(crypto.randomUUID());
+                setEnding(null);
+                setUndos(0);
+                setSave(null);
+                setSaveAttempt(0);
             };
+
+            function finishGame(reason) {
+                if (completed) return;
+                setEnding(reason);
+                setFromSquare(null);
+                setStatus(reason === 'resignation'
+                    ? `You resigned. ${playerColor === 'w' ? 'Black' : 'White'} wins.`
+                    : 'Game ended as a draw.');
+            }
             
+            const plyCount = game.history().length;
+            const undoPlies = game.turn() === playerColor ? 2 : 1;
+            const initialPlies = playerColor === 'b' ? 1 : 0;
+            const canUndo = !completed && plyCount - undoPlies >= initialPlies;
+
             const handleUndo = () => {
-                if (history.length < 3) return;
+                if (!canUndo) return;
                 
-                const newHistory = history.slice(0, -2);
-                const previousFen = newHistory[newHistory.length - 1];
-                const gameCopy = new Chess(previousFen);
+                const gameCopy = copyGame(game);
+                for (let ply = 0; ply < undoPlies; ply++) gameCopy.undo();
 
                 setGame(gameCopy);
-                setHistory(newHistory);
+                setUndos(count => count + 1);
                 updateStatus(gameCopy);
                 setAnalysis(null);
                 setLastEngineMove(null);
                 setFromSquare(null);
-                setPossibleMoves([]);
             };
 
             const lichessFen = game.fen().replace(/ /g, '_');
@@ -349,8 +401,8 @@
             return (
                 <>
                     {isExplanationVisible && <ExplanationModal onClose={() => setExplanationVisible(false)} />}
-                    <main className="min-h-screen w-full flex flex-col items-center justify-center p-4">
-                        <div className="w-full max-w-6xl mx-auto flex flex-col lg:flex-row items-center lg:items-center justify-center gap-8">
+                    <main className="min-h-screen w-full px-4 py-6 lg:py-10">
+                        <div className="w-full max-w-6xl mx-auto flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6 lg:gap-8">
                             
                             <div className="w-full max-w-lg lg:max-w-xl">
                                 <Chessboard 
@@ -359,58 +411,111 @@
                                     fromSquare={fromSquare}
                                     possibleMoves={possibleMoves}
                                     lastEngineMove={lastEngineMove}
+                                    bottomColor={bottomColor}
                                 />
+                                <div className="mt-4 flex justify-end">
+                                    <button type="button" onClick={() => setBoardFlipped(flipped => !flipped)}
+                                        aria-pressed={boardFlipped}
+                                        className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:border-teal-600 hover:text-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600">
+                                        <span aria-hidden="true">⇅</span> Flip board
+                                    </button>
+                                </div>
                             </div>
                             
                             <div className="w-full max-w-sm flex flex-col gap-4">
                                 <header className="text-center lg:text-left">
-                                    <h1 className="text-3xl md:text-4xl font-bold tracking-tight">The London AI</h1>
-                                    <p className="text-base md:text-lg text-slate-500 mt-1">A human-styled engine trained on the London System.</p>
+                                    <h1 className="text-3xl md:text-4xl font-bold tracking-tight">Chess Chameleon</h1>
+                                    <p className="text-base md:text-lg text-slate-500 mt-1">London as White. Modern-style setup as Black.</p>
                                 </header>
                                 
-                                {/* --- UNIFIED INFO PANEL --- */}
-                                <div className="bg-white/80 backdrop-blur-sm p-4 rounded-lg shadow-lg border min-h-[160px]">
-                                    {analysis && game.turn() === 'b' ? (
+                                <section aria-label="Game status and analysis" tabIndex={0}
+                                    className="h-[clamp(17rem,48vh,30rem)] overflow-y-auto [scrollbar-gutter:stable] bg-white/80 backdrop-blur-sm p-4 rounded-lg shadow-lg border focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600">
+                                    {analysis ? (
                                         <div>
                                             <div className="flex justify-between items-center mb-4">
                                                 <h2 className="text-lg font-bold">Engine Analysis</h2>
-                                                <button onClick={() => setExplanationVisible(true)} className="text-slate-500 hover:text-slate-800">
+                                                <button onClick={() => setExplanationVisible(true)} aria-label="Explain engine analysis" className="text-slate-500 hover:text-slate-800">
                                                      <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                                                 </button>
                                             </div>
                                             <div className="space-y-4">
-                                                <StatBar label="Humanity Score" value={analysis.humanity} />
-                                                <StatBar label="Style Score" value={analysis.style_score} />
-                                                <StatBar label="Tactic Score" value={analysis.tactic_score} />
+                                                {(completed || game.turn() !== playerColor) && (
+                                                    <p className="text-sm text-slate-600" role="status">{status}</p>
+                                                )}
+                                                <div className="flex items-baseline justify-between gap-2">
+                                                    <strong className="text-xl">{analysis.played.san}</strong>
+                                                    <span className="text-sm">{(analysis.move_probability * 100).toFixed(1)}% move chance</span>
+                                                </div>
+                                                <ScoreContributions analysis={analysis} />
+                                                <MoveBreakdown analysis={analysis} />
                                             </div>
                                         </div>
                                     ) : (
                                         <div>
                                             <h2 className="text-lg font-bold mb-3">Game Status</h2>
                                             <p className="text-lg font-semibold text-slate-700">{status}</p>
-                                            {game.turn() === 'w' && !game.game_over() && (
+                                            {game.turn() !== playerColor && !completed && (
                                                 <div className="mt-4 w-full bg-slate-300 rounded-full h-2 overflow-hidden relative thinking-bar"></div>
                                             )}
                                         </div>
                                     )}
-                                </div>
+                                </section>
 
                                 <div className="bg-white/80 backdrop-blur-sm p-4 rounded-lg shadow-lg border">
                                     <h2 className="text-lg font-bold mb-3">Controls</h2>
                                     <div className="flex flex-col space-y-3">
+                                        <fieldset disabled={savePending}>
+                                            <legend className="mb-2 text-sm font-semibold text-slate-700">Play as</legend>
+                                            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-200/80 p-1">
+                                                {[['w', 'White', '♔'], ['b', 'Black', '♚']].map(([color, label, king]) => (
+                                                    <button key={color} type="button" aria-pressed={playerColor === color}
+                                                        onClick={() => handleNewGame(color)}
+                                                        disabled={playerColor === color || savePending}
+                                                        className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600 ${playerColor === color
+                                                            ? 'bg-white text-teal-800 shadow-sm'
+                                                            : 'text-slate-600 enabled:hover:bg-white/70 disabled:opacity-50'}`}>
+                                                        <span aria-hidden="true" className="text-lg leading-none">{king}</span>{label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </fieldset>
                                         <button
-                                            onClick={handleNewGame}
-                                            className="w-full bg-slate-700 hover:bg-slate-800 text-white font-bold py-3 px-4 rounded-lg transition-colors duration-200 shadow-md"
+                                            onClick={() => handleNewGame()}
+                                            disabled={savePending}
+                                            className="w-full bg-slate-700 hover:bg-slate-800 text-white font-bold py-3 px-4 rounded-lg transition-colors duration-200 shadow-md disabled:opacity-50"
                                         >
                                             New Game
                                         </button>
                                         <button
                                             onClick={handleUndo}
-                                            disabled={history.length < 3}
+                                            disabled={!canUndo}
                                             className="w-full bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold py-3 px-4 rounded-lg transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             Undo Move
                                         </button>
+                                        {!completed && (
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <button onClick={() => finishGame('resignation')}
+                                                    className="rounded-lg border border-rose-200 p-2 font-semibold text-rose-800">
+                                                    Resign
+                                                </button>
+                                                <button onClick={() => finishGame('draw')} disabled={!plyCount}
+                                                    className="rounded-lg border border-slate-300 p-2 font-semibold disabled:opacity-50">
+                                                    End as draw
+                                                </button>
+                                                <button onClick={() => finishGame('review')} disabled={!plyCount}
+                                                    className="col-span-2 rounded-lg border border-amber-300 p-2 font-semibold text-amber-900 disabled:opacity-50">
+                                                    End as draw and flag poor play
+                                                </button>
+                                            </div>
+                                        )}
+                                        {completed && (
+                                            <div className="text-sm text-slate-700" role="status">
+                                                {save?.filename ? `Saved locally · ${save.result} · PGN${save.review ? ' · flagged for review' : ''}` : save?.failed ? (
+                                                    <>Game save failed. <button className="underline" onClick={() => setSaveAttempt(count => count + 1)}>Retry save</button></>
+                                                ) : 'Saving game…'}
+                                            </div>
+                                        )}
                                         <a
                                             href={lichessUrl}
                                             target="_blank"

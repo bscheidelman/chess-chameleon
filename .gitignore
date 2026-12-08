@@ -1,0 +1,6 @@
+.black-training/
+.stockfish/
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store

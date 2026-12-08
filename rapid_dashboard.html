@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repertoire experiment · Chess Chameleon</title>
+<style>
+:root { color-scheme: light; --ink: #17252a; --muted: #506268; --line: #dae4e2; --green: #176443; --blue: #225ead; --rust: #a9471d; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #f2f6f4; color: var(--ink); font: 15px/1.55 system-ui, sans-serif; }
+main { max-width: 1100px; margin: auto; padding: 46px 24px 60px; }
+header { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(1.9rem, 5vw, 3rem); line-height: 1.12; letter-spacing: -.045em; }
+h2 { font-size: 1.15rem; }
+h3 { font-size: .95rem; }
+.subtitle, .muted { color: var(--muted); }
+section { background: white; border: 1px solid var(--line); border-radius: 14px; margin-top: 18px; padding: 22px; }
+.stages { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 17px 0 15px; padding: 0; }
+.stages li { background: #f1f5f3; border-radius: 8px; padding: 11px; color: var(--muted); }
+.stages .active { color: white; background: var(--green); }
+.stages .done { color: var(--green); }
+progress { display: block; width: 100%; height: 12px; margin: 10px 0; accent-color: var(--green); }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; margin-top: 10px; }
+th, td { text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+.scroll { overflow-x: auto; }
+#curves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 14px; }
+figure { margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+svg { display: block; width: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; color: var(--muted); }
+.legend span::before { content: ''; display: inline-block; width: 1.2em; margin-right: 5px; vertical-align: middle; border-top: 2px solid; }
+.legend .current::before { color: var(--blue); }
+.legend .challenger::before { color: var(--green); }
+.legend .human::before { color: var(--rust); border-top-style: dashed; }
+@media(max-width: 680px) { main { padding: 24px 14px; } header { display: block; } .stages, #curves { grid-template-columns: repeat(2,1fr); } }
+@media(max-width: 420px) { #curves { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<header><div><p class="subtitle">Chess Chameleon</p><h1>Repertoire experiment</h1></div><p id="connection" class="muted" role="status">Connecting…</p></header>
+<section aria-labelledby="progress-title">
+<div class="row"><h2 id="progress-title">Run progress</h2><p id="elapsed" class="muted"></p></div>
+<ol class="stages" id="stages"></ol>
+<p id="detail">Waiting for the local runner.</p>
+<progress id="meter" aria-label="Current stage progress" hidden></progress>
+</section>
+<section aria-labelledby="holdout-title">
+<h2 id="holdout-title">Expanded test cohort</h2>
+<p id="holdout-status" class="muted">Waiting for the 1,000-per-panel collector.</p>
+<p id="holdout-eta" class="muted"></p>
+<div id="holdout-counts" class="scroll"></div>
+</section>
+<section id="benchmark">
+<h2>Human move benchmark</h2>
+<p id="bench-note" class="muted">Results appear after the fresh depth-14 positions have been scored.</p>
+<div id="bench-table" class="scroll"></div>
+<p id="coverage" class="muted"></p>
+<div class="legend" id="legend" hidden><span class="current">Current</span><span class="challenger">Challenger</span><span class="human">Human moves</span></div>
+<div id="curves"></div>
+</section>
+<section aria-labelledby="match-title"><h2 id="match-title">Depth-14 paired match</h2><p id="match" class="muted">Each start is played twice with colors swapped. Results appear as pairs finish.</p><p id="match-eta" class="muted"></p></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = new Intl.NumberFormat();
+const branch = {e2e4:'1.e4', d2d4:'1.d4', c2c4:'1.c4', g1f3:'1.Nf3'};
+const stageLabels = ['Select games','Score positions','Compare samplers','Play paired games'];
+const elapsed = seconds => `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+const finishClock = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'});
+function roughDuration(seconds) {
+  if (seconds < 300) return 'under 5 min';
+  const minutes = Math.round(seconds / 300) * 5;
+  return minutes >= 60 ? elapsed(minutes * 60) : minutes + ' min';
+}
+function drawEtas(data) {
+  const match = data.eta?.match;
+  const holdout = data.eta?.holdout;
+  const clock = seconds => finishClock.format(new Date(seconds * 1000));
+  const timeLeft = seconds => roughDuration(Math.max(0, seconds - data.now));
+  let matchText = '';
+  if (data.match_pause) {
+    matchText = 'Paused for expanded human scoring · resumes after scoring';
+  } else if (match?.mode === 'draining') {
+    matchText = 'Finishing in-flight pairs · completion depends on the remaining games';
+  } else if (match?.at) {
+    matchText = match.mode === 'budget'
+      ? `Budgeted finish around ${clock(match.at)} · ${timeLeft(match.at)} left · may finish below the pair target`
+      : `Estimated finish ${clock(match.at)} · ${timeLeft(match.at)} left at the observed pace`;
+  } else if (data.progress?.stage === 'Play paired games') {
+    matchText = 'Finish estimate unavailable while waiting for a runner update.';
+  }
+  $('match-eta').textContent = matchText;
+  let holdoutText = '';
+  if (holdout?.mode === 'queued') {
+    holdoutText = (holdout.at ? `Projected finish around ${clock(holdout.at)} · ` : '')
+      + `about ${roughDuration(holdout.duration)} of scoring after the match`;
+  } else if (holdout?.at) {
+    holdoutText = `Estimated finish ${clock(holdout.at)} · ${timeLeft(holdout.at)} of scoring left`;
+  }
+  $('holdout-eta').textContent = holdoutText;
+}
+function tag(name, value) {
+  const node = document.createElement(name);
+  node.textContent = value;
+  return node;
+}
+function showCoverage(counts) {
+  $('coverage').textContent = 'Black test decisions by White first move · ' + Object.entries(branch)
+    .map(([uci,name]) => `${name} ${counts[uci] || 0}`).join(' · ');
+}
+function benchmark(report) {
+  const current = report.test.Current;
+  const challenger = report.test[report.selected];
+  const ci = report.paired_log_loss_delta_ci.map(x => x.toFixed(3)).join(' to ');
+  $('bench-note').textContent = `${fmt.format(current.n)} test decisions · ${report.selected} · log-loss change 95% interval ${ci}`;
+  const table = document.createElement('table');
+  table.append(table.createTHead(), table.createTBody());
+  const header = table.tHead.insertRow();
+  for (const name of ['Sampler','Pre-cutoff log loss','Curve gap (pp)','Human moves excluded']) header.append(tag('th', name));
+  for (const [name, values] of Object.entries(report.test)) {
+    const row = table.tBodies[0].insertRow();
+    for (const value of [name, values.log_loss.toFixed(3), values.curve_gap_pp.toFixed(2), fmt.format(values.exclusions)]) row.append(tag('td', value));
+  }
+  $('bench-table').replaceChildren(table);
+  showCoverage(current.black_first_moves);
+  if (report.cohort) $('bench-note').textContent += ' · ' + report.cohort;
+  $('legend').hidden = false;
+  const figures = [];
+  for (const color of ['white', 'black']) for (const phase of ['opening','middlegame','endgame']) {
+    const key = `${color} ${phase}`;
+    const baseline = current.panels[key];
+    if (!baseline) continue;
+    const figure = tag('figure', '');
+    figure.append(tag('h3', `${color[0].toUpperCase() + color.slice(1)} · ${phase} · n=${baseline.n}`));
+    const x = v => 33 + v * .77;
+    const y = v => 130 - v * 110;
+    const lines = [[baseline.model_curve,'#225ead',''], [challenger.panels[key].model_curve,'#176443',''], [baseline.human_curve,'#a9471d','5 4']];
+    figure.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 280 165" role="img" aria-label="Share of moves losing at least each centipawn threshold">
+      ${[0,.25,.5,.75,1].map(v => `<path d="M33 ${y(v)}H264" stroke="#dae4e2"/><text x="29" y="${y(v)+4}" text-anchor="end" font-size="9">${v*100}%</text>`).join('')}
+      ${[0,100,200,300].map(v => `<text x="${x(v)}" y="145" text-anchor="middle" font-size="9">${v}</text>`).join('')}
+      ${lines.map(([values,color,dash]) => `<polyline points="${values.map((v,i) => `${x(report.thresholds[i])},${y(v)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>`).join('')}
+      <text x="150" y="160" text-anchor="middle" font-size="9">Centipawn loss threshold</text></svg>`);
+    figures.push(figure);
+  }
+  $('curves').replaceChildren(...figures);
+}
+function showHoldout(holdout, scoring, report) {
+  if (!holdout) return;
+  const detail = [holdout.stage, holdout.detail];
+  if (holdout.stage.startsWith('Scoring') && scoring) detail.push(fmt.format(scoring.completed) + ' / ' + fmt.format(scoring.total) + ' scored including reserves');
+  $('holdout-status').textContent = detail.join(' · ');
+  const table = document.createElement('table');
+  const header = table.createTHead().insertRow();
+  for (const label of ['Color', 'Opening', 'Middlegame', 'Endgame']) header.append(tag('th', label));
+  const body = table.createTBody();
+  for (const color of ['white', 'black']) {
+    const row = body.insertRow();
+    row.append(tag('th', color[0].toUpperCase() + color.slice(1)));
+    for (const phase of ['opening', 'middlegame', 'endgame']) {
+      const count = Math.min(holdout.counts[color + ' ' + phase] || 0, holdout.target);
+      row.append(tag('td', fmt.format(count) + ' / ' + fmt.format(holdout.target)));
+    }
+  }
+  $('holdout-counts').replaceChildren(table);
+  if (report && !holdoutDrawn) {
+    benchmark(report);
+    holdoutDrawn = true;
+  }
+}
+let holdoutDrawn = false;
+let reportDrawn = false;
+async function refresh() {
+  try {
+    const response = await fetch('/api/progress', {cache:'no-store'});
+    if (!response.ok) throw new Error(response.status);
+    const data = await response.json();
+    const p = data.progress;
+    $('connection').textContent = p && !data.match_pause && data.now - p.updated > 90 && !['Complete','Failed'].includes(p.stage) ? 'Waiting for runner update' : 'Live · refreshes every 5s';
+    const active = p ? stageLabels.indexOf(p.stage) : -1;
+    $('stages').replaceChildren(...stageLabels.map((label,i) => {
+      const item = tag('li', label);
+      if (i === active) { item.className = 'active'; item.setAttribute('aria-current','step'); }
+      else if (i < active || p?.stage === 'Complete') item.className = 'done';
+      return item;
+    }));
+    if (p) {
+      $('detail').textContent = `${p.stage} · ${p.detail}${p.total ? ` · ${fmt.format(p.completed)} / ${fmt.format(p.total)}` : ''}`;
+      if (data.match_pause) $('detail').textContent = 'Paired match paused · ' + fmt.format(p.completed) + ' pairs saved';
+      $('meter').hidden = !p.total || p.stage === 'Complete';
+      $('meter').max = p.total || 1;
+      $('meter').value = p.completed;
+    }
+    if (data.run) $('elapsed').textContent = `${elapsed(Math.max(0, (p?.stage === 'Complete' ? p.updated : data.now) - data.run.started))} elapsed · ${data.run.hours}h budget`;
+    if (data.cohort && !data.comparison) {
+      const c = data.cohort;
+      $('bench-note').textContent = `${fmt.format(c.total)} selected decisions · ${fmt.format(c.development)} development · ${fmt.format(c.test)} test`;
+      showCoverage(c.black_first_moves);
+    }
+    if (data.comparison && !reportDrawn) { benchmark(data.comparison); reportDrawn = true; }
+    showHoldout(data.holdout, data.holdout_scoring, data.holdout_report);
+    drawEtas(data);
+    if (data.match) {
+      const m = data.match;
+      const score = m.points_per_game === null ? 'score pending' : `${(100*m.points_per_game).toFixed(1)}% challenger score in resolved pairs`;
+      const ends = Object.entries(m.terminations).map(([key,count]) => `${key.toLowerCase().replaceAll('_',' ')} ${count}`);
+      $('match').textContent = `${m.pairs} pairs played · ${m.resolved_pairs} resolved · ${score}${ends.length ? ' · ' + ends.join(', ') : ''}`;
+    }
+  } catch { $('connection').textContent = 'Connection lost · retrying'; }
+  setTimeout(refresh, 5000);
+}
+refresh();
+</script>
+</body>
+</html>
