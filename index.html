@@ -150,11 +150,23 @@
             );
         }
 
+        function formatChance(probability) {
+            if (probability > 0 && probability < 0.001) return '<0.1%';
+            if (probability < 1 && probability > 0.999) return '>99.9%';
+            return (probability * 100).toFixed(1) + '%';
+        }
+
         function ScoreContributions({ analysis }) {
             const scores = [
                 { label: 'Style Score', value: analysis.style_contribution, color: 'bg-teal-500' },
                 { label: 'Tactic Score', value: analysis.tactics.contribution, color: 'bg-indigo-500' },
             ];
+            if (analysis.endgame_adjustment != null) {
+                scores.push({ label: 'Endgame Adjustment', value: analysis.endgame_adjustment, color: 'bg-emerald-500' });
+            }
+            if (analysis.winning_adjustment != null) {
+                scores.push({ label: 'Learned Adjustment', value: analysis.winning_adjustment, color: 'bg-amber-500' });
+            }
             const magnitude = Math.max(...scores.map(score => Math.abs(score.value)));
             const scale = Math.max(0.1, Math.ceil(magnitude * 10) / 10);
             return (
@@ -192,7 +204,7 @@
                                 {alternatives.map(candidate => (
                                     <li key={candidate.san} className="flex justify-between py-2 text-sm">
                                         <span>{candidate.san}</span>
-                                        <span>{(candidate.probability * 100).toFixed(1)}%</span>
+                                        <span>{formatChance(candidate.probability)}</span>
                                     </li>
                                 ))}
                             </ul>
@@ -210,18 +222,32 @@
                             <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                         </button>
                         <h2 className="text-2xl font-bold mb-4">How Chess Chameleon Chooses Moves</h2>
-                        <p className="text-sm text-slate-600">The 4M style model and depth-14 Stockfish both contribute to the move chance. The bars show how many percentage points each input adds to or takes away from an even chance among legal moves. A bar extends left when it lowers the chance and right when it raises it. The larger effect is highlighted.</p>
+                        <p className="text-sm text-slate-600">Style and depth-14 Stockfish scores show changes from an equal chance for each legal move. The endgame model adjusts this blend in low-material positions. The learned adjustment uses human rapid choices to refine middlegame and endgame chances. Each bar shows percentage points added or removed, with the largest effect highlighted.</p>
                     </div>
                 </div>
             );
         }
 
+        async function postGame(path, payload, signal, retryUnavailable = false) {
+            const options = {
+                method: 'POST',
+                signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            };
+            let response = await fetch(path, options);
+            if (retryUnavailable && response.status === 503 && !signal.aborted) {
+                response = await fetch(path, options);
+            }
+            if (!response.ok) throw new Error(`${path} failed (HTTP ${response.status})`);
+            return response.json();
+        }
+
         function App() {
-            const [game, setGame] = useState(() => new Chess());
-            const [status, setStatus] = useState('You are playing as Black. Click a piece to move.');
+            const [{ game, analysis, lastEngineMove }, setPosition] = useState(() => ({ game: new Chess() }));
+            const [engineError, setEngineError] = useState(null);
+            const [engineAttempt, setEngineAttempt] = useState(0);
             const [fromSquare, setFromSquare] = useState(null);
-            const [analysis, setAnalysis] = useState(null);
-            const [lastEngineMove, setLastEngineMove] = useState(null);
             const [isExplanationVisible, setExplanationVisible] = useState(false);
             const [gameId, setGameId] = useState(() => crypto.randomUUID());
             const [ending, setEnding] = useState(null);
@@ -234,73 +260,52 @@
             const bottomColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
             const completed = ending || (game.game_over() ? 'board' : null);
             const savePending = completed && !save?.filename;
+            const engineTurn = !completed && game.turn() !== playerColor;
             
             const possibleMoves = fromSquare
                 ? game.moves({ square: fromSquare, verbose: true }).map(move => move.to)
                 : [];
 
             useEffect(() => {
-                if (completed || game.turn() === playerColor) return;
+                if (!engineTurn) return;
                 const controller = new AbortController();
                 const makeEngineMove = async () => {
-                    setStatus("Engine is thinking...");
-                    
+                    setEngineError(null);
                     try {
-                        const response = await fetch('/api/get-move', {
-                            method: 'POST',
-                            signal: controller.signal,
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ fen: game.fen(), moves: uciHistory(game) }),
-                        });
-
-                        if (!response.ok) throw new Error('Network response was not ok');
-
-                        const data = await response.json();
+                        const data = await postGame('/api/get-move', {
+                            fen: game.fen(),
+                            moves: uciHistory(game),
+                        }, controller.signal, true);
                         if (controller.signal.aborted) return;
-                        if (data.best_move) {
-                            const gameCopy = copyGame(game);
-                            const from = data.best_move.substring(0, 2);
-                            const to = data.best_move.substring(2, 4);
-                            const moveResult = gameCopy.move({ from, to, promotion: data.best_move[4] });
-
-                            if (moveResult) {
-                                setGame(gameCopy);
-                                updateStatus(gameCopy);
-                                setAnalysis(data.analysis);
-                                setLastEngineMove({ from, to });
-                            } else {
-                                console.error("Engine returned an illegal move:", data.best_move);
-                                setStatus("Error: Engine sent an invalid move.");
-                            }
+                        const gameCopy = copyGame(game);
+                        const uci = data.best_move || '';
+                        const from = uci.slice(0, 2);
+                        const to = uci.slice(2, 4);
+                        if (!gameCopy.move({ from, to, promotion: uci[4] })) {
+                            throw new Error(`Invalid engine move: ${uci}`);
                         }
+                        setPosition({ game: gameCopy, analysis: data.analysis, lastEngineMove: { from, to } });
                     } catch (error) {
                         if (controller.signal.aborted) return;
                         console.error("Error fetching engine move:", error);
-                        setStatus("Error connecting to engine. Is the server running?");
+                        setEngineError('Could not get a legal move from the engine.');
                     }
                 };
                 makeEngineMove();
                 return () => controller.abort();
-            }, [game, playerColor, completed]);
+            }, [game, engineTurn, engineAttempt]);
 
             useEffect(() => {
                 if (!completed) return;
                 const controller = new AbortController();
                 setSave(null);
-                fetch('/api/completed-game', {
-                    method: 'POST',
-                    signal: controller.signal,
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        id: gameId,
-                        player_color: playerColor,
-                        ending: completed,
-                        undos,
-                        moves: uciHistory(game),
-                    }),
-                }).then(async response => {
-                    const record = await response.json();
-                    if (!response.ok) throw new Error(record.error);
+                postGame('/api/completed-game', {
+                    id: gameId,
+                    player_color: playerColor,
+                    ending: completed,
+                    undos,
+                    moves: uciHistory(game),
+                }, controller.signal).then(record => {
                     if (!controller.signal.aborted) setSave(record);
                 }).catch(() => {
                     if (!controller.signal.aborted) setSave({ failed: true });
@@ -320,23 +325,18 @@
                 return copy;
             }
 
-            function updateStatus(currentGame) {
-                let newStatus = '';
-                if (currentGame.game_over()) {
-                    if (currentGame.in_checkmate()) newStatus = `Game Over: ${currentGame.turn() === 'w' ? 'Black' : 'White'} wins by checkmate.`;
-                    else if (currentGame.in_draw() || currentGame.in_threefold_repetition()) newStatus = 'Game Over: Draw.';
-                    else newStatus = 'Game Over.';
-                } else {
-                    newStatus = `It is ${currentGame.turn() === playerColor ? 'your' : "the engine's"} turn.`;
-                    if (currentGame.in_check()) newStatus += ' You are in check.';
+            function gameStatus() {
+                if (ending === 'resignation') return `You resigned. ${playerColor === 'w' ? 'Black' : 'White'} wins.`;
+                if (completed) {
+                    if (game.in_checkmate()) return `${game.turn() === 'w' ? 'Black' : 'White'} wins by checkmate.`;
+                    return 'Game ended as a draw.';
                 }
-                setStatus(newStatus);
+                if (engineTurn) return engineError || 'Engine is thinking…';
+                return game.in_check() ? 'Your turn. You are in check.' : 'Your turn.';
             }
             
             const handleSquareClick = (square) => {
                 if (completed || game.turn() !== playerColor) return;
-                setLastEngineMove(null);
-
                 if (!fromSquare) {
                     if (game.get(square)?.color === playerColor) setFromSquare(square);
                     return;
@@ -344,22 +344,16 @@
 
                 const gameCopy = copyGame(game);
                 const move = gameCopy.move({ from: fromSquare, to: square, promotion: 'q' });
-                if (move) {
-                    setGame(gameCopy);
-                    updateStatus(gameCopy);
-                }
+                if (move) setPosition({ game: gameCopy });
                 setFromSquare(null);
             };
 
             const handleNewGame = (color = playerColor) => {
                 if (savePending) return;
-                const newGame = new Chess();
-                setGame(newGame);
+                setPosition({ game: new Chess() });
                 setPlayerColor(color);
-                setStatus(color === 'w' ? 'Your turn.' : 'Engine is thinking...');
+                setEngineError(null);
                 setFromSquare(null);
-                setAnalysis(null);
-                setLastEngineMove(null);
                 setGameId(crypto.randomUUID());
                 setEnding(null);
                 setUndos(0);
@@ -371,9 +365,6 @@
                 if (completed) return;
                 setEnding(reason);
                 setFromSquare(null);
-                setStatus(reason === 'resignation'
-                    ? `You resigned. ${playerColor === 'w' ? 'Black' : 'White'} wins.`
-                    : 'Game ended as a draw.');
             }
             
             const plyCount = game.history().length;
@@ -387,11 +378,9 @@
                 const gameCopy = copyGame(game);
                 for (let ply = 0; ply < undoPlies; ply++) gameCopy.undo();
 
-                setGame(gameCopy);
+                setPosition({ game: gameCopy });
                 setUndos(count => count + 1);
-                updateStatus(gameCopy);
-                setAnalysis(null);
-                setLastEngineMove(null);
+                setEngineError(null);
                 setFromSquare(null);
             };
 
@@ -439,12 +428,10 @@
                                                 </button>
                                             </div>
                                             <div className="space-y-4">
-                                                {(completed || game.turn() !== playerColor) && (
-                                                    <p className="text-sm text-slate-600" role="status">{status}</p>
-                                                )}
+                                                <p className="text-sm text-slate-600" role="status">{gameStatus()}</p>
                                                 <div className="flex items-baseline justify-between gap-2">
                                                     <strong className="text-xl">{analysis.played.san}</strong>
-                                                    <span className="text-sm">{(analysis.move_probability * 100).toFixed(1)}% move chance</span>
+                                                    <span className="text-sm">{formatChance(analysis.move_probability)} move chance</span>
                                                 </div>
                                                 <ScoreContributions analysis={analysis} />
                                                 <MoveBreakdown analysis={analysis} />
@@ -453,8 +440,11 @@
                                     ) : (
                                         <div>
                                             <h2 className="text-lg font-bold mb-3">Game Status</h2>
-                                            <p className="text-lg font-semibold text-slate-700">{status}</p>
-                                            {game.turn() !== playerColor && !completed && (
+                                            <p className="text-lg font-semibold text-slate-700" role="status">{gameStatus()}</p>
+                                            {engineTurn && engineError && (
+                                                <button className="mt-3 underline" onClick={() => setEngineAttempt(n => n + 1)}>Retry engine move</button>
+                                            )}
+                                            {engineTurn && !engineError && (
                                                 <div className="mt-4 w-full bg-slate-300 rounded-full h-2 overflow-hidden relative thinking-bar"></div>
                                             )}
                                         </div>

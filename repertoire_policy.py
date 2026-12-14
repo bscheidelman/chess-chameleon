@@ -4,8 +4,10 @@ import chess
 import torch
 from torch import nn
 
+START_TOKEN = (64, 64, 0)
 CONTEXT = 96
 OVERLAP = 32
+STRIDE = CONTEXT - OVERLAP
 PROMOTIONS = {None: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3, chess.QUEEN: 4}
 
 
@@ -45,12 +47,33 @@ class HistoryPolicy(nn.Module):
         return self.origin(state), self.destination(from_square), self.promote(to_square)
 
 
+def load_policy(path, device="cpu"):
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if not checkpoint["complete"]:
+        raise ValueError(f"Training is incomplete for {path}")
+    model = HistoryPolicy()
+    model.load_state_dict(checkpoint["model"])
+    return model.to(device).eval(), checkpoint["limits"]
+
+
+def normalized_ratings(pairs, device):
+    return (torch.tensor(pairs, dtype=torch.float32, device=device) - 2200) / 400
+
+
 def move_token(move):
     return move.from_square, move.to_square, PROMOTIONS[move.promotion]
 
 
 def history_start(ply):
-    return max(0, (ply - OVERLAP) // (CONTEXT - OVERLAP) * (CONTEXT - OVERLAP))
+    """First input in the training window that scores this ply exactly once."""
+    return max(0, (ply - OVERLAP) // STRIDE * STRIDE)
+
+
+def board_history(board):
+    start = history_start(len(board.move_stack))
+    history = [] if start else [START_TOKEN]
+    history.extend(move_token(move) for move in board.move_stack[max(0, start - 1):])
+    return history
 
 
 def legal_log_probabilities(model, state, moves):
@@ -70,12 +93,9 @@ def legal_log_probabilities(model, state, moves):
 @torch.inference_mode()
 def score_board(model, board):
     moves = list(board.legal_moves)
-    ply = len(board.move_stack)
-    start = history_start(ply)
-    history = [move_token(move) for move in board.move_stack[max(0, start - 1):]]
-    if start == 0:
-        history.insert(0, (64, 64, 0))
-    previous = torch.tensor([history])
-    side = torch.tensor([int(board.turn == chess.BLACK)])
-    state = model.encode(previous, side, torch.full((1, 2), 0.75), torch.ones_like(side))[0, -1]
-    return moves, legal_log_probabilities(model, state, moves).exp().numpy()
+    device = model.position.weight.device
+    previous = torch.tensor([board_history(board)], device=device)
+    side = torch.tensor([int(board.turn == chess.BLACK)], device=device)
+    ratings = normalized_ratings([(2500, 2500)], device)
+    state = model.encode(previous, side, ratings, torch.ones_like(side))[0, -1]
+    return moves, legal_log_probabilities(model, state, moves).exp().cpu().numpy()

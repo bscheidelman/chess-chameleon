@@ -11,19 +11,16 @@ import numpy as np
 import torch
 
 from repertoire_corpus import ROOT
-from repertoire_policy import HistoryPolicy, history_start, legal_log_probabilities, move_token
+from repertoire_policy import board_history, legal_log_probabilities, load_policy, normalized_ratings
 
 
 def examples(game_id, side, rating, opponent, transcript):
     board = chess.Board()
-    history = [(64, 64, 0)]
     moves = [chess.Move.from_uci(uci) for uci in transcript.split()]
-    for ply, move in enumerate(moves):
+    for move in moves:
         if len(moves) >= 4 and board.turn == (side == "white"):
-            start = history_start(ply)
-            yield history[start:], list(board.legal_moves), move, side, rating, opponent, game_id
+            yield board_history(board), list(board.legal_moves), move, side, rating, opponent, game_id
         board.push(move)
-        history.append(move_token(move))
 
 
 def opening_probes():
@@ -44,19 +41,15 @@ def score(model, rows, device):
             for index, row in enumerate(batch):
                 previous[index, :lengths[index]] = torch.tensor(row[0], device=device)
             side = torch.tensor([row[3] == "black" for row in batch], dtype=torch.long, device=device)
-            ratings = torch.tensor([row[4:6] for row in batch], dtype=torch.float32, device=device)
-            encoded = model.encode(previous, side, (ratings - 2200) / 400, torch.ones_like(side))
+            ratings = normalized_ratings([row[4:6] for row in batch], device)
+            encoded = model.encode(previous, side, ratings, torch.ones_like(side))
             states = encoded[torch.arange(len(batch), device=device), torch.tensor(lengths, device=device) - 1]
             for row, state in zip(batch, states, strict=True):
                 yield legal_log_probabilities(model, state, row[1]).cpu().numpy()
 
 
 def evaluate(path, rows, probes, device):
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if not checkpoint["complete"]:
-        raise ValueError(f"Training is incomplete for {path.name}")
-    model = HistoryPolicy().to(device).eval()
-    model.load_state_dict(checkpoint["model"])
+    model, limits = load_policy(path, device)
     series = {"white": [], "black": []}
     results = iter(score(model, rows + [row for _, row in probes], device))
     for row in rows:
@@ -71,7 +64,7 @@ def evaluate(path, rows, probes, device):
             "probability": float(np.exp(probabilities[row[1].index(row[2])])),
             "top_move": row[1][probabilities.argmax()].uci(),
         }
-    return {"training_games": checkpoint["limits"], "opening_probes": openings}, series
+    return {"training_games": limits, "opening_probes": openings}, series
 
 
 def comparison(baseline, candidate):
@@ -98,6 +91,28 @@ def comparison(baseline, candidate):
     return results
 
 
+def compare_checkpoints(root, baseline_path, candidate_path, output, device):
+    with closing(sqlite3.connect(f"{(root / 'games.sqlite').resolve().as_uri()}?mode=ro", uri=True)) as db:
+        games = db.execute("""
+            SELECT rowid, side, rating, opponent_rating, moves FROM games
+            WHERE split='test' AND speed='rapid' ORDER BY rowid
+        """).fetchall()
+    rows = [row for game in games for row in examples(*game)]
+    probes = []
+    for label, side, transcript, expected in opening_probes():
+        board = chess.Board()
+        for uci in transcript.split():
+            board.push_uci(uci)
+        probes.append((label, (board_history(board), list(board.legal_moves), chess.Move.from_uci(expected), side, 2500, 2500, None)))
+    baseline_report, baseline = evaluate(baseline_path, rows, probes, device)
+    candidate_report, candidate = evaluate(candidate_path, rows, probes, device)
+    report = {"baseline": baseline_report, "candidate": candidate_report, "comparison": comparison(baseline, candidate)}
+    temporary = output.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, indent=2) + "\n")
+    temporary.replace(output)
+    print(json.dumps(report["comparison"], indent=2), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -107,27 +122,7 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(4)
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-    with closing(sqlite3.connect(f"{(args.root / 'games.sqlite').resolve().as_uri()}?mode=ro", uri=True)) as db:
-        games = db.execute("""
-            SELECT rowid, side, rating, opponent_rating, moves FROM games
-            WHERE split='test' AND speed='rapid' ORDER BY rowid
-        """).fetchall()
-    rows = [row for game in games for row in examples(*game)]
-    probes = []
-    for label, side, transcript, expected in opening_probes():
-        board = chess.Board()
-        history = [(64, 64, 0)]
-        for uci in transcript.split():
-            move = board.push_uci(uci)
-            history.append(move_token(move))
-        probes.append((label, (history, list(board.legal_moves), chess.Move.from_uci(expected), side, 2500, 2500, None)))
-    baseline_report, baseline = evaluate(args.baseline, rows, probes, device)
-    candidate_report, candidate = evaluate(args.candidate, rows, probes, device)
-    report = {"baseline": baseline_report, "candidate": candidate_report, "comparison": comparison(baseline, candidate)}
-    temporary = args.output.with_suffix(".tmp")
-    temporary.write_text(json.dumps(report, indent=2) + "\n")
-    temporary.replace(args.output)
-    print(json.dumps(report["comparison"], indent=2), flush=True)
+    compare_checkpoints(args.root, args.baseline, args.candidate, args.output, device)
 
 
 if __name__ == "__main__":

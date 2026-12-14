@@ -12,11 +12,11 @@ import time
 import re
 import tempfile
 
-import duckdb
 
 ROOT = Path(".black-training/repertoire-history-2200")
 SOURCE = "LegumMagister/chsm8-pre-training"
 HUB = f"https://huggingface.co/datasets/{SOURCE}"
+REVISION = "ebf992622921d3d7fcfa790f1e471c8cac4030c0"
 API = f"https://huggingface.co/api/datasets/{SOURCE}"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS games (
@@ -63,14 +63,6 @@ def status(root, name, **data):
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps({"updated": time.time(), **data}, indent=2) + "\n")
     temporary.replace(target)
-
-
-def fetch_json(url):
-    response = subprocess.check_output([
-        "curl", "--fail", "--silent", "--show-error", "--location", "--max-time", "30",
-        "--retry", "4", "--retry-delay", "5", url,
-    ])
-    return json.loads(response)
 
 
 def player_holdout(name):
@@ -162,8 +154,7 @@ def group_key(row):
 def acquire(root, db, target, prior_target=None):
     revision_file = root / "source.json"
     if not revision_file.exists():
-        info = fetch_json(API)
-        status(root, "source", dataset=SOURCE, revision=info["sha"])
+        status(root, "source", dataset=SOURCE, revision=REVISION)
     revision = json.loads(revision_file.read_text())["revision"]
     plan_backfill(db, target, prior_target)
     pending = {row[0] for row in db.execute("SELECT path FROM backfill WHERE target=? AND done=0", (target,))}
@@ -187,6 +178,7 @@ def acquire(root, db, target, prior_target=None):
 
     publish("Preparing source manifest")
     entries = manifest(root, revision)
+    import duckdb
     engine = duckdb.connect(config={"threads": 3})
     for item in entries:
         path = item["path"]
@@ -251,7 +243,7 @@ def acquire(root, db, target, prior_target=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--target-per-side", type=int, default=1_000_000)
+    parser.add_argument("--target-per-side", type=int, default=4_000_000)
     parser.add_argument("--expand-from", type=int, help="Backfill committed shards skipped by this previous quota")
     args = parser.parse_args()
     if args.target_per_side <= 0:
